@@ -5,7 +5,7 @@ async function readSettings() {
   const {enabled, token, status} = await chrome.storage.local.get(['enabled', 'token', 'status']);
   $('enabled').checked = Boolean(enabled);
   $('token').placeholder = token ? '已保存，留空则沿用' : '粘贴终端显示的密钥';
-  $('status').textContent = status || '';
+  $('status').textContent = status || '请先保存配对设置。';
 }
 $('pair').addEventListener('submit', async event => {
   event.preventDefault();
@@ -25,3 +25,19 @@ chrome.storage.onChanged.addListener(changes => {
   if (changes.status) $('status').textContent = changes.status.newValue || '';
 });
 readSettings();
+
+$('sync').addEventListener('click', async () => {
+  const button = $('sync');
+  button.disabled = true;
+  $('status').textContent = '正在检查当前对话…';
+  try {
+    const [tab] = await chrome.tabs.query({active: true, currentWindow: true});
+    const outcome = tab?.id === undefined ? null :
+      await chrome.tabs.sendMessage(tab.id, {type: 'sync-current-chat'});
+    $('status').textContent = outcome?.status || '请在 Chrome 打开一条 ChatGPT 对话。';
+  } catch {
+    $('status').textContent = '当前页面未连接扩展。请刷新 ChatGPT 对话后重试。';
+  } finally {
+    button.disabled = false;
+  }
+});

@@ -35,28 +35,43 @@
     return turns;
   }
 
-  async function scan() {
-    if (!dirty || inFlight || Date.now() < nextAttempt) return;
-    const id = /(?:^|\/)c\/([A-Za-z0-9-]{8,120})\/?$/.exec(location.pathname)?.[1] || '';
-    const main = document.querySelector('main');
-    if (!id || !main || main.querySelector(stopSelector) || document.querySelector(stopSelector)) return;
+  function conversationId() {
+    return /(?:^|\/)c\/([A-Za-z0-9-]{8,120})\/?$/.exec(location.pathname)?.[1] || '';
+  }
+
+  function conversationRegion() {
+    return document.querySelector('main') || document.querySelector('[role="main"]');
+  }
+
+  async function scan(manual = false) {
+    if (inFlight) return {status: '已有一批问答在同步，请稍等。'};
+    if (!manual && (!dirty || Date.now() < nextAttempt)) return;
+    const id = conversationId();
+    const main = conversationRegion();
+    if (!id) return {status: '请打开一条已保存的 ChatGPT 对话。'};
+    if (!main) return {status: '当前页面还未显示对话区域，请刷新后重试。'};
+    if ([...document.querySelectorAll(stopSelector)].some(node =>
+      node.getClientRects().length && !node.closest('[hidden],[aria-hidden="true"]'))) {
+      return {status: '回答正在生成。请等它结束后再同步。'};
+    }
     inFlight = true;
     try {
-      const {enabled} = await chrome.runtime.sendMessage({type: 'enabled'});
+      const {enabled} = (await chrome.runtime.sendMessage({type: 'enabled'})) || {};
+      if (id !== conversationId()) return {status: '当前对话已切换，请在新对话里重试。'};
       if (!enabled) {
         sent.clear();
         nextAttempt = Date.now() + 5000;
-        return;
+        return {status: '请保存有效的配对密钥并勾选自动整理。'};
       }
       const turns = readTurns(main);
-      if (!turns.length) return;
+      if (!turns.length) return {status: '当前页面没有读到完整问答，请展开对话或刷新页面。'};
       const first = turns[0].id || turns[0].prompt + '\n' + turns[0].answer;
       if (id !== lastRoute) {
         blockedFirst = lastFirst;
         lastRoute = id;
         sent.clear();
       }
-      if (blockedFirst && first === blockedFirst) return;
+      if (blockedFirst && first === blockedFirst) return {status: '当前页面还在切换对话，请稍等。'};
       blockedFirst = '';
       lastFirst = first;
       dirty = false;
@@ -65,25 +80,30 @@
         const mark = turn.id || String(position);
         const bytes = new TextEncoder().encode(JSON.stringify(turn));
         const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)).join(',');
-        if (sent.get(mark) !== hash) pending.push({mark, hash, turn});
+        if (manual || sent.get(mark) !== hash) pending.push({mark, hash, turn});
       }
+      const totals = {updated: 0, unchanged: 0, ignored: 0};
       for (let i = 0; i < pending.length; i += 3) {
-        if (!location.pathname.endsWith('/c/' + id) && !location.pathname.endsWith('/c/' + id + '/')) {
+        if (id !== conversationId()) {
           schedule();
-          return;
+          return {status: '当前对话已切换，请在新对话里重试。'};
         }
         const batch = pending.slice(i, i + 3);
         const result = await chrome.runtime.sendMessage({type: 'capture', id, turns: batch.map(item => item.turn)});
         if (!result?.ok) {
           nextAttempt = Date.now() + (result?.deferred ? 60_000 : 12_000);
           dirty = true;
-          return;
+          return {status: result?.status || '扩展未收到本地服务的处理结果。'};
         }
+        for (const key of Object.keys(totals)) totals[key] += result.stats?.[key] || 0;
         for (const {mark, hash} of batch) sent.set(mark, hash);
       }
+      return {status: '同步完成 · 新增或更新 ' + totals.updated +
+        ' · 已处理 ' + totals.unchanged + ' · 跳过 ' + totals.ignored};
     } catch {
       nextAttempt = Date.now() + 12_000;
       dirty = true;
+      return {status: '扩展后台未响应，请在扩展页面重新加载后刷新对话。'};
     } finally {
       inFlight = false;
     }
@@ -98,10 +118,16 @@
     })) schedule();
   });
 
+  chrome.runtime.onMessage.addListener((message, sender, reply) => {
+    if (sender.id !== chrome.runtime.id || message?.type !== 'sync-current-chat') return;
+    scan(true).then(reply, () => reply({status: '同步中断，请刷新当前对话。'}));
+    return true;
+  });
+
   let pathname = location.pathname;
   // The lightweight check also recovers after SPA route changes or a local server restart.
   setInterval(() => {
-    const main = document.querySelector('main');
+    const main = conversationRegion();
     if (main !== observerRoot) {
       observer.disconnect();
       observerRoot = main;

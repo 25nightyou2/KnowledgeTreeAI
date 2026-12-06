@@ -35,12 +35,20 @@ CREATE TABLE IF NOT EXISTS notes (
 CREATE INDEX IF NOT EXISTS notes_root_path ON notes(root, path);
 CREATE INDEX IF NOT EXISTS notes_path ON notes(path);
 CREATE TABLE IF NOT EXISTS model_budget(day TEXT PRIMARY KEY, calls INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS leaf_preferences (
+    path TEXT PRIMARY KEY, label TEXT, deleted INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS note_preferences (
+    path TEXT NOT NULL, fingerprint TEXT NOT NULL, edited_text TEXT, deleted INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(path, fingerprint)
+);
 """
 
 
 def connect(path):
     db = sqlite3.connect(path, timeout=15)
     db.row_factory = sqlite3.Row
+    db.create_function('note_fingerprint', 1, hash_text, deterministic=True)
     return db
 
 
@@ -127,6 +135,42 @@ def hash_text(text):
     return hashlib.sha256(text.encode('utf-8')).hexdigest()
 
 
+def save_leaf(db, path, action, text=None, fingerprint=None):
+    if not isinstance(path, str) or not 1 <= len(path) <= 500:
+        raise ValueError('知识节点无效')
+    if action == 'rename' and (not isinstance(text, str) or not 1 <= len(text.strip()) <= 80):
+        raise ValueError('名称须为 1–80 个字符')
+    if action == 'edit-note' and (not isinstance(text, str) or not 1 <= len(text.strip()) <= 4000):
+        raise ValueError('笔记须为 1–4000 个字符')
+    if action not in ('rename', 'delete', 'edit-note', 'delete-note'):
+        raise ValueError('操作无效')
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        if action in ('rename', 'delete'):
+            if not db.execute('SELECT 1 FROM notes WHERE path=? LIMIT 1', (path,)).fetchone():
+                raise LookupError('知识节点已不存在')
+            if action == 'rename':
+                db.execute('''INSERT INTO leaf_preferences (path, label) VALUES (?, ?)
+                           ON CONFLICT(path) DO UPDATE SET label=excluded.label''', (path, text.strip()))
+            else:
+                db.execute('''INSERT INTO leaf_preferences (path, deleted) VALUES (?, 1)
+                           ON CONFLICT(path) DO UPDATE SET label=NULL, deleted=1''', (path,))
+                db.execute('DELETE FROM notes WHERE path=?', (path,))
+                db.execute('DELETE FROM note_preferences WHERE path=?', (path,))
+            return
+        if not isinstance(fingerprint, str) or not re.fullmatch(r'[0-9a-f]{64}', fingerprint):
+            raise ValueError('笔记标识无效')
+        key = (path, fingerprint)
+        if not db.execute('SELECT 1 FROM notes WHERE path=? AND note_fingerprint(excerpt)=? LIMIT 1', key).fetchone():
+            raise LookupError('笔记已不存在')
+        deleted = action == 'delete-note'
+        db.execute('''INSERT INTO note_preferences VALUES (?, ?, ?, ?)
+                   ON CONFLICT(path, fingerprint) DO UPDATE SET edited_text=excluded.edited_text,
+                   deleted=excluded.deleted''', (*key, None if deleted else text.strip(), deleted))
+        if deleted:
+            db.execute('DELETE FROM notes WHERE path=? AND note_fingerprint(excerpt)=?', key)
+
+
 def reserve_call(db, daily_limit):
     day = time.strftime('%Y-%m-%d', time.gmtime())
     with db:
@@ -149,13 +193,17 @@ def write_notes(db, matcher, source, entry, notes, *, cache_empty=False):
             return 'deferred'
         db.executemany('DELETE FROM notes WHERE source=? AND turn=? AND root=?',
                        [(source, turn, root) for root in matcher.enabled])
+        allowed = [(path, excerpt, summary) for path, excerpt, summary in notes if not db.execute('''
+            SELECT 1 FROM leaf_preferences WHERE path=? AND deleted=1
+            UNION ALL SELECT 1 FROM note_preferences WHERE path=? AND fingerprint=? AND deleted=1
+            LIMIT 1''', (path, path, hash_text(excerpt))).fetchone()]
         db.executemany('INSERT OR IGNORE INTO notes VALUES (?,?,?,?,?,?,?)', [
             (source, turn, path, path.split('/')[0], excerpt, summary, int(time.time()))
-            for path, excerpt, summary in notes
+            for path, excerpt, summary in allowed
         ])
         db.execute("""INSERT INTO processed VALUES (?,?,?) ON CONFLICT(source, turn)
                     DO UPDATE SET digest=excluded.digest""", (source, turn, signature))
-    return 'updated' if notes else 'ignored'
+    return 'updated' if allowed else 'ignored'
 
 
 def semantic_record(record, prompt, answer, previous_prompt):
@@ -233,13 +281,21 @@ def index(db, matcher, source, turns, model=None, daily_limit=100):
 
 
 def tree(db):
-    return [dict(row) for row in db.execute("""SELECT path, count(DISTINCT excerpt) AS count, max(notes.rowid) AS revision FROM notes
-        JOIN topics ON notes.root=topics.name WHERE topics.enabled=1
-        GROUP BY path ORDER BY path COLLATE NOCASE""")]
+    return [dict(row) for row in db.execute("""SELECT notes.path, leaf_preferences.label,
+        count(DISTINCT excerpt) AS count, max(notes.rowid) AS revision FROM notes
+        JOIN topics ON notes.root=topics.name LEFT JOIN leaf_preferences ON notes.path=leaf_preferences.path
+        WHERE topics.enabled=1 GROUP BY notes.path ORDER BY notes.path COLLATE NOCASE""")]
 
 
 def detail(db, path, offset):
-    return [dict(row) for row in db.execute("""SELECT excerpt, max(summary) AS summary, min(source) AS source,
+    rows = db.execute("""SELECT excerpt, max(summary) AS summary, min(source) AS source,
         count(DISTINCT source) AS sources, max(recorded) AS recorded FROM notes
         JOIN topics ON notes.root=topics.name WHERE topics.enabled=1 AND path=?
-        GROUP BY excerpt ORDER BY recorded DESC, excerpt LIMIT 50 OFFSET ?""", (path, offset))]
+        GROUP BY excerpt ORDER BY recorded DESC, excerpt LIMIT 50 OFFSET ?""", (path, offset))
+    result = []
+    for row in rows:
+        fingerprint = hash_text(row['excerpt'])
+        edit = db.execute('SELECT edited_text FROM note_preferences WHERE path=? AND fingerprint=?',
+                          (path, fingerprint)).fetchone()
+        result.append(dict(row, fingerprint=fingerprint, edited_text=edit[0] if edit else None))
+    return result

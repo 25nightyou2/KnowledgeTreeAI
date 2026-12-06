@@ -37,3 +37,6 @@ dialog::backdrop{background:#19251db3}
 #add-topic{border-top:1px solid var(--line);padding-top:.8rem;margin-top:1rem}
 #add-topic input{margin-bottom:.5rem}
 @media(max-width:660px){.shell{display:block}aside{border-right:none;border-bottom:1px solid var(--line)}nav{max-height:16rem;overflow:auto}main header{align-items:flex-start}.topic-row{grid-template-columns:1fr auto}.topic-row label{grid-column:1/-1}}
+#note-text{display:block;width:100%;margin:.5rem 0;padding:.55rem .7rem;border:1px solid var(--line);border-radius:.5rem;resize:vertical;font:inherit;background:var(--paper);color:var(--ink)}
+#note-error:not(:empty){color:#9d2929}
+.note .actions{margin-top:.75rem}

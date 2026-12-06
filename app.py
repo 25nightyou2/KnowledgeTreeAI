@@ -14,7 +14,7 @@ from pathlib import Path, PurePosixPath
 from urllib.parse import parse_qs, urlsplit
 from xml.etree.ElementTree import ParseError
 
-from engine import Matcher, connect, detail, hash_text, index, initialize, set_topic, topics, tree
+from engine import Matcher, connect, detail, hash_text, index, initialize, save_leaf, set_topic, topics, tree
 from imports import LIMIT, import_rows
 
 HOST = '127.0.0.1:8765'
@@ -126,6 +126,12 @@ class Handler(BaseHTTPRequestHandler):
                 if self.path == '/api/topic':
                     set_topic(db, json.loads(self.body(12_000)))
                     self.result({'ok': True})
+                elif self.path == '/api/leaf':
+                    data = json.loads(self.body(32_000))
+                    if not isinstance(data, dict):
+                        raise ValueError('请求格式无效')
+                    save_leaf(db, data.get('path'), data.get('action'), data.get('text'), data.get('fingerprint'))
+                    self.result({'ok': True})
                 elif capture:
                     data = json.loads(self.body(900_000))
                     if (not isinstance(data, dict) or not isinstance(data.get('id'), str)
@@ -150,8 +156,13 @@ class Handler(BaseHTTPRequestHandler):
                     self.result(totals)
                 else:
                     self.result({'error': '路径不存在'}, 404, cors)
-        except (ValueError, zipfile.BadZipFile, ParseError, KeyError, RuntimeError, RecursionError, zlib.error):
+        except (ValueError, zipfile.BadZipFile, ParseError, KeyError, RuntimeError, RecursionError, zlib.error) as error:
+            if self.path == '/api/leaf' and isinstance(error, ValueError):
+                self.result({'error': str(error)}, 400)
+                return
             self.result({'error': '请求或文件无法解析。请检查格式、内容与大小限制。'}, 400, cors)
+        except LookupError as error:
+            self.result({'error': str(error)}, 404, cors)
         except (sqlite3.Error, OSError):
             self.result({'error': '本地处理失败，请稍后重试。'}, 503, cors)
 

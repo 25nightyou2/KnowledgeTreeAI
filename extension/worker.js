@@ -36,18 +36,23 @@ async function handle(message, page) {
       signal: AbortSignal.timeout(45_000),
     });
     if (!response.ok) {
-      await chrome.storage.local.set({status: response.status === 403 ? '配对失败，请检查密钥' : '本地服务未接受此次采集'});
-      return {ok: false};
+      const status = response.status === 403 ? '配对失败，请检查密钥。' :
+        '本地服务未接受此次同步（HTTP ' + response.status + '）。';
+      await chrome.storage.local.set({status});
+      return {ok: false, status};
     }
     const stats = await response.json();
     if (stats.deferred) {
-      await chrome.storage.local.set({status: '有对话等待本地 AI 归类，将自动重试'});
-      return {ok: false, deferred: true};
+      const status = '有对话等待本地 AI 归类，将自动重试。';
+      await chrome.storage.local.set({status});
+      return {ok: false, deferred: true, status};
     }
-    await chrome.storage.local.set({status: '最近同步 ' + new Date().toLocaleTimeString()});
+    await chrome.storage.local.set({status: '最近同步 ' + new Date().toLocaleTimeString() +
+      ' · 新增或更新 ' + stats.updated + ' · 已处理 ' + stats.unchanged + ' · 跳过 ' + stats.ignored});
     return {ok: true, stats};
   } catch {
-    await chrome.storage.local.set({status: '正在等待本地服务'});
-    return {ok: false};
+    const status = '无法连接本地服务，请确认 KnowledgeTree AI 正在运行。';
+    await chrome.storage.local.set({status});
+    return {ok: false, status};
   }
 }

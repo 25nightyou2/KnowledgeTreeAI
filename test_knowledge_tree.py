@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from app import HOST, ORIGIN, Handler, ThreadingHTTPServer
-from engine import Matcher, connect, detail, index, initialize, set_topic, topics, tree
+from engine import Matcher, connect, detail, index, initialize, save_leaf, set_topic, topics, tree
 from imports import import_rows
 from semantic import ModelUnavailable
 
@@ -122,6 +122,26 @@ class KnowledgeTreeTests(unittest.TestCase):
             self.assertEqual(index(self.db, matcher, 'chat:example', turns, 'local-model')['ignored'], 1)
             call.assert_called_once()
 
+    def test_leaf_and_note_changes_survive_sync(self):
+        path = 'Frontend/Angular/Change Detection'
+        first = {'id': 'a', 'prompt': 'Angular OnPush', 'answer': 'Angular OnPush limits change detection.'}
+        second = {'id': 'b', 'prompt': 'Angular OnPush', 'answer': 'Angular OnPush can check changed inputs.'}
+        self.index(first, second)
+        fingerprint = next(n['fingerprint'] for n in detail(self.db, path, 0) if n['excerpt'] == first['answer'])
+        save_leaf(self.db, path, 'rename', 'OnPush notes')
+        save_leaf(self.db, path, 'edit-note', 'Only use this edited text.', fingerprint)
+        self.index(first, source='chat:another-source')
+        edited = next(n for n in detail(self.db, path, 0) if n['fingerprint'] == fingerprint)
+        self.assertEqual((edited['edited_text'], edited['excerpt'], edited['sources']),
+                         ('Only use this edited text.', first['answer'], 2))
+        self.assertEqual(next(n['label'] for n in tree(self.db) if n['path'] == path), 'OnPush notes')
+        save_leaf(self.db, path, 'delete-note', fingerprint=fingerprint)
+        self.index(first, source='chat:third-source')
+        self.assertEqual([n['excerpt'] for n in detail(self.db, path, 0)], [second['answer']])
+        save_leaf(self.db, path, 'delete')
+        self.index(second, source='chat:another-source')
+        self.assertNotIn(path, self.paths())
+
 
 class EndpointTests(unittest.TestCase):
     def setUp(self):
@@ -169,6 +189,12 @@ class EndpointTests(unittest.TestCase):
         paths = [row['path'] for row in json.loads(self.request('GET', '/api/tree')[2])['nodes']]
         self.assertIn('Frontend/Angular/Change Detection', paths)
         self.assertIn('AWS/Compute/Services', paths)
+        path = 'Frontend/Angular/Change Detection'
+        payload = json.dumps({'path': path, 'action': 'rename', 'text': 'OnPush notes'})
+        self.assertEqual(self.request('POST', '/api/leaf', payload, Origin=self.extension)[0], 403)
+        self.assertEqual(self.request('POST', '/api/leaf', payload, Origin=ORIGIN)[0], 200)
+        self.assertEqual(self.request('POST', '/api/leaf', json.dumps({'path': path, 'action': 'delete'}), Origin=ORIGIN)[0], 200)
+        self.assertEqual(self.request('POST', '/api/leaf', payload, Origin=ORIGIN)[0], 404)
 
 
 if __name__ == '__main__':

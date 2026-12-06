@@ -39,5 +39,17 @@
   </form>
   <p id="topic-status" role="status"></p>
 </dialog>
+<dialog id="note-editor" aria-labelledby="note-title">
+  <h2 id="note-title">编辑笔记</h2>
+  <form id="note-form">
+    <label for="note-text">笔记内容</label>
+    <textarea id="note-text" rows="8" maxlength="4000" required></textarea>
+    <p id="note-error" role="status"></p>
+    <div class="actions">
+      <button class="primary" id="note-save">保存</button>
+      <button id="note-cancel" type="button">取消</button>
+    </div>
+  </form>
+</dialog>
 </body>
 </html>

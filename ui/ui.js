@@ -22,7 +22,7 @@ function renderTree() {
   const query = $('search').value.trim().toLowerCase();
   const root = new Map();
   for (const node of state.nodes) {
-    if (query && !node.path.toLowerCase().includes(query)) continue;
+    if (query && ![node.path, node.label].some(value => value?.toLowerCase().includes(query))) continue;
     const pieces = node.path.split('/');
     let shelf = root;
     for (const part of pieces.slice(0, -1)) {
@@ -53,7 +53,7 @@ function renderTree() {
       } else {
         const button = dom('button');
         button.type = 'button';
-        button.append(dom('span', name), dom('span', child.count, 'count'));
+        button.append(dom('span', child.label || name), dom('span', child.count, 'count'));
         if (child.path === selected) button.setAttribute('aria-current', 'true');
         button.addEventListener('click', () => {
           $('tree').querySelector('[aria-current]')?.removeAttribute('aria-current');
@@ -68,6 +68,50 @@ function renderTree() {
   $('tree').replaceChildren(render(root));
 }
 
+function actionButton(label, handler) {
+  const button = dom('button', label);
+  button.type = 'button';
+  button.addEventListener('click', async () => {
+    try {
+      await handler();
+    } catch (error) {
+      $('status').textContent = error.message;
+    }
+  });
+  return button;
+}
+
+async function saveLeaf(path, action, text, fingerprint) {
+  await request('/api/leaf', {method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({path, action, text, fingerprint})});
+  await refresh();
+  if (selected === path) await show(path);
+}
+
+function editNote(path, note) {
+  const editor = $('note-editor');
+  const field = $('note-text');
+  const form = $('note-form');
+  const submit = $('note-save');
+  field.value = note.edited_text || note.summary || note.excerpt;
+  $('note-error').textContent = '';
+  form.onsubmit = async event => {
+    event.preventDefault();
+    submit.disabled = true;
+    $('note-cancel').disabled = true;
+    try {
+      await saveLeaf(path, 'edit-note', field.value, note.fingerprint);
+      editor.close();
+    } catch (error) {
+      $('note-error').textContent = error.message;
+    } finally {
+      submit.disabled = false;
+      $('note-cancel').disabled = false;
+    }
+  };
+  editor.showModal();
+}
+
 async function show(path, offset = 0) {
   selected = path;
   const requestId = ++detailRequest;
@@ -75,12 +119,26 @@ async function show(path, offset = 0) {
   if (requestId !== detailRequest) return;
   const article = $('detail');
   const leaf = state.nodes.find(node => node.path === path);
-  if (offset === 0) article.replaceChildren(dom('p', path.split('/').slice(0, -1).join(' / '), 'breadcrumb'), dom('h1', path.split('/').at(-1)));
+  if (offset === 0) {
+    const label = leaf?.label || path.split('/').at(-1);
+    const actions = dom('div', undefined, 'actions');
+    actions.append(actionButton('重命名节点', async () => {
+      const name = window.prompt('输入节点的新名称', label)?.trim();
+      if (name && name !== label) await saveLeaf(path, 'rename', name);
+    }), actionButton('删除节点', async () => {
+      if (window.confirm('删除「' + label + '」及这个节点下的全部笔记？后续同步会跳过该节点。')) {
+        await saveLeaf(path, 'delete');
+      }
+    }));
+    article.replaceChildren(dom('p', path.split('/').slice(0, -1).join(' / '), 'breadcrumb'),
+      dom('h1', label), actions);
+  }
   article.querySelector('.more')?.remove();
   for (const note of data.notes) {
     const block = dom('section', undefined, 'note');
-    if (note.summary) {
-      block.append(dom('div', '本地 AI 笔记', 'meta'), dom('p', note.summary));
+    if (note.summary || note.edited_text) {
+      block.append(dom('div', note.edited_text ? '已手动编辑' : '本地 AI 笔记', 'meta'),
+        dom('p', note.edited_text || note.summary));
       const evidence = dom('details');
       evidence.append(dom('summary', '查看原文摘录'), dom('p', note.excerpt));
       block.append(evidence);
@@ -94,7 +152,13 @@ async function show(path, offset = 0) {
       link.rel = 'noopener noreferrer';
       meta.append(' · ', link);
     }
-    block.append(meta);
+    const actions = dom('div', undefined, 'actions');
+    actions.append(actionButton('编辑笔记', () => editNote(path, note)), actionButton('删除笔记', async () => {
+      if (window.confirm('删除这条笔记？同步同一条摘录时会跳过。')) {
+        await saveLeaf(path, 'delete-note', undefined, note.fingerprint);
+      }
+    }));
+    block.append(meta, actions);
     article.append(block);
   }
   if (offset + data.notes.length < (leaf?.count || 0)) {
@@ -161,6 +225,7 @@ function renderTopics() {
 }
 
 $('search').addEventListener('input', renderTree);
+$('note-cancel').addEventListener('click', () => $('note-editor').close());
 $('settings').addEventListener('click', () => {
   renderTopics();
   $('topic-status').textContent = '';
