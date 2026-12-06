@@ -5,3 +5,7 @@ input[type=password]{display:block;width:100%;box-sizing:border-box;margin:.3rem
 .toggle{margin-bottom:.6rem}
 button{padding:.4rem .7rem;border:1px solid #23533d;border-radius:.45rem;background:#23533d;color:white;cursor:pointer}
 a{color:#23533d}
+#paste{margin-top:.55rem}
+#paste summary{cursor:pointer;color:#23533d}
+#paste label{margin-top:.35rem}
+#answer{display:block;width:100%;box-sizing:border-box;margin:.25rem 0 .5rem;padding:.4rem;font:inherit;resize:vertical}

@@ -26,18 +26,24 @@ chrome.storage.onChanged.addListener(changes => {
 });
 readSettings();
 
-$('sync').addEventListener('click', async () => {
-  const button = $('sync');
+async function sendToActiveChat(button, message) {
   button.disabled = true;
   $('status').textContent = '正在检查当前对话…';
   try {
     const [tab] = await chrome.tabs.query({active: true, currentWindow: true});
-    const outcome = tab?.id === undefined ? null :
-      await chrome.tabs.sendMessage(tab.id, {type: 'sync-current-chat'});
+    const outcome = tab?.id === undefined ? null : await chrome.tabs.sendMessage(tab.id, message);
     $('status').textContent = outcome?.status || '请在 Chrome 打开一条 ChatGPT 对话。';
+    return outcome;
   } catch {
     $('status').textContent = '当前页面未连接扩展。请刷新 ChatGPT 对话后重试。';
   } finally {
     button.disabled = false;
   }
+}
+
+$('sync').addEventListener('click', () => sendToActiveChat($('sync'), {type: 'sync-current-chat'}));
+$('paste-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const outcome = await sendToActiveChat($('save-answer'), {type: 'save-pasted-answer', answer: $('answer').value});
+  if (outcome?.ok) $('answer').value = '';
 });
