@@ -1,6 +1,9 @@
 'use strict';
 (() => {
   const turnSelector = '[data-message-author-role="user"],[data-message-author-role="assistant"]';
+  const articleSelector = 'article[data-turn="user"],article[data-turn="assistant"],article[data-testid^="conversation-turn-"]';
+  const messageSelector = turnSelector + ',' + articleSelector;
+  const hiddenSelector = '[hidden],[aria-hidden="true"],[inert]';
   const stopSelector = '[data-testid="stop-button"],[data-testid="composer-stop-button"]';
   const sent = new Map();
   let timer;
@@ -18,18 +21,59 @@
     timer = setTimeout(clearSettledTimer, delay);
   }
 
+  function visible(node) {
+    if (node.closest(hiddenSelector)) return false;
+    const style = getComputedStyle(node);
+    return style.visibility !== 'hidden' && style.visibility !== 'collapse' &&
+      (style.display === 'contents' || node.getClientRects().length > 0);
+  }
+
+  function messageFrom(node) {
+    if (!visible(node)) return null;
+    const author = node.dataset.messageAuthorRole;
+    let role = author || node.dataset.turn;
+    if (!role) {
+      const accessibleName = node.querySelector('h5.sr-only,h6.sr-only')?.textContent?.trim();
+      if (/^(?:You said|你说|用户)\s*[:：]?$/i.test(accessibleName || '')) role = 'user';
+      if (/^(?:ChatGPT said|ChatGPT 说|助手)\s*[:：]?$/i.test(accessibleName || '')) role = 'assistant';
+    }
+    if (role !== 'user' && role !== 'assistant') return null;
+    const authorBox = author ? node : [...node.querySelectorAll('[data-message-author-role="' + role + '"]')].find(visible);
+    const bodySelector = role === 'user' ? '[data-message-content],.user-message-bubble-color,.whitespace-pre-wrap' :
+      '[data-message-content],.markdown,.prose';
+    const contentRoot = authorBox || node;
+    const blocks = [...contentRoot.querySelectorAll(bodySelector)].filter(block => {
+      const parentBlock = block.parentElement?.closest(bodySelector);
+      return visible(block) && (!parentBlock || !contentRoot.contains(parentBlock));
+    });
+    const body = blocks.length ? blocks : authorBox ? [authorBox] : [];
+    const text = body.map(block => (block.innerText || block.textContent || '').trim()).filter(Boolean)
+      .join('\n\n').slice(0, 24_000);
+    if (!text) return null;
+    const id = (authorBox?.dataset.messageId || node.dataset.messageId || node.dataset.turnId || '').slice(0, 128);
+    return {role, text, id};
+  }
+
   function readTurns(main) {
     let prompt = '';
     let previousPrompt = '';
     const turns = [];
-    for (const node of main.querySelectorAll(turnSelector)) {
-      if (node.closest('[hidden],[aria-hidden="true"]') || !node.getClientRects().length) continue;
-      const text = node.innerText?.trim().slice(0, 24_000) || '';
-      if (node.dataset.messageAuthorRole === 'user') {
+    // Some versions render the conversation next to the first main landmark.
+    // When scanning outside it, require explicit conversation article markers.
+    const articles = [...main.querySelectorAll(articleSelector)];
+    const candidates = articles.length ? articles : [...main.querySelectorAll(turnSelector)];
+    const messages = candidates.map(messageFrom).filter(Boolean);
+    if (!messages.some(message => message.role === 'assistant')) {
+      messages.splice(0, messages.length, ...[...document.querySelectorAll(articleSelector)].map(messageFrom).filter(Boolean));
+    }
+    for (const {role, text, id} of messages) {
+      if (role === 'user') {
         previousPrompt = prompt.slice(0, 350);
         prompt = text;
-      } else if (text && prompt) {
-        turns.push({id: (node.dataset.messageId || '').slice(0, 128), prompt, answer: text, previous_prompt: previousPrompt});
+      } else {
+        // A question above the rendered history can be absent. The explicitly
+        // labeled answer still goes through the normal topic filter on its own.
+        turns.push({id, prompt, answer: text, previous_prompt: previousPrompt});
       }
     }
     return turns;
@@ -64,7 +108,7 @@
         return {status: '请保存有效的配对密钥并勾选自动整理。'};
       }
       const turns = readTurns(main);
-      if (!turns.length) return {status: '当前页面没有读到完整问答，请展开对话或刷新页面。'};
+      if (!turns.length) return {status: '没有读到可同步的 ChatGPT 回答。请先把回答滚动到可见位置，再重试。'};
       const first = turns[0].id || turns[0].prompt + '\n' + turns[0].answer;
       if (id !== lastRoute) {
         blockedFirst = lastFirst;
@@ -112,8 +156,8 @@
   const observer = new MutationObserver(records => {
     if (records.some(record => {
       const node = record.target.nodeType === Node.ELEMENT_NODE ? record.target : record.target.parentElement;
-      return node?.closest(turnSelector) || [...record.addedNodes, ...record.removedNodes].some(
-        child => child.nodeType === Node.ELEMENT_NODE && (child.matches(turnSelector + ',' + stopSelector) || child.querySelector(turnSelector + ',' + stopSelector))
+      return node?.closest(messageSelector) || [...record.addedNodes, ...record.removedNodes].some(
+        child => child.nodeType === Node.ELEMENT_NODE && (child.matches(messageSelector + ',' + stopSelector) || child.querySelector(messageSelector + ',' + stopSelector))
       );
     })) schedule();
   });
@@ -128,10 +172,11 @@
   // The lightweight check also recovers after SPA route changes or a local server restart.
   setInterval(() => {
     const main = conversationRegion();
-    if (main !== observerRoot) {
+    const root = main?.querySelector(messageSelector) ? main : document.body;
+    if (root !== observerRoot) {
       observer.disconnect();
-      observerRoot = main;
-      if (main) observer.observe(main, {subtree: true, childList: true, characterData: true});
+      observerRoot = root;
+      if (root) observer.observe(root, {subtree: true, childList: true, characterData: true});
       schedule();
     }
     if (location.pathname !== pathname) {
