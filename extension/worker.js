@@ -1,5 +1,10 @@
 'use strict';
 const protectedStorage = chrome.storage.local.setAccessLevel({accessLevel: 'TRUSTED_CONTEXTS'});
+const PASTE_ALARM = 'paste-jobs';
+const PASTE_PREFIX = 'paste-job-';
+let polling = false;
+let quickPoll;
+let quickPollUntil = 0;
 const sourceId = pathname => {
   const route = /(?:^|\/)c\/([A-Za-z0-9-]{8,120})\/?$/.exec(pathname);
   return route?.[1];
@@ -33,7 +38,7 @@ async function handle(message, page) {
         (turn.previous_prompt !== undefined && (typeof turn.previous_prompt !== 'string' || turn.previous_prompt.length > 350)))) {
     return {ok: false, status: '对话已切换，或同步设置尚未准备好。'};
   }
-  return sendCapture('/api/capture', {id: message.id, turns}, token);
+  return sendCapture({id: message.id, turns}, token);
 }
 
 function validToken(token) { return /^[A-Za-z0-9_-]{43}$/.test(token || ''); }
@@ -45,12 +50,103 @@ async function savePastedAnswer(answer) {
   await protectedStorage;
   const {token} = await chrome.storage.local.get('token');
   if (!validToken(token)) return {ok: false, status: '请先保存本地服务配对密钥。'};
-  return sendCapture('/api/paste', {answer: answer.trim()}, token, true);
+  const jobId = crypto.randomUUID();
+  const key = PASTE_PREFIX + jobId;
+  try {
+    await pasteRequest('/api/paste/jobs', {job_id: jobId, answer: answer.trim()}, token);
+  } catch (error) {
+    // If the request timed out after the server accepted it, recover by job ID.
+    const accepted = await pasteRequest('/api/paste/status', {job_id: jobId}, token).catch(() => null);
+    if (!accepted) {
+      const status = error.status === 404 ? '请更新并重启本地服务后再提交。' :
+        error.status === 403 ? '配对失败，请检查密钥。' : '本地服务未确认接收。请检查服务后重试。';
+      await chrome.storage.local.set({pasteStatus: status});
+      return {ok: false, status};
+    }
+  }
+  const status = '已提交，后台正在处理。完成时会发送通知。';
+  await chrome.storage.local.set({[key]: jobId, pasteStatus: status});
+  quickPollUntil = Date.now() + 24_000;
+  await schedulePastePoll();
+  return {ok: true, status};
 }
 
-async function sendCapture(path, data, token, manual = false) {
+async function pasteRequest(path, data, token) {
+  const response = await fetch('http://127.0.0.1:8765' + path, {
+    method: 'POST', headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + token},
+    body: JSON.stringify(data), credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(4_000),
+  });
+  if (!response.ok) throw Object.assign(new Error('Local request failed'), {status: response.status});
+  return response.json();
+}
+
+async function pendingPastes() {
+  const stored = await chrome.storage.local.get(null);
+  return [stored.token, Object.entries(stored).filter(([key]) => key.startsWith(PASTE_PREFIX))];
+}
+
+async function schedulePastePoll() {
+  await chrome.alarms.create(PASTE_ALARM, {delayInMinutes: 0.5});
+  if (!quickPoll && Date.now() < quickPollUntil) {
+    quickPoll = setTimeout(() => {
+      quickPoll = undefined;
+      checkPasteJobs().catch(() => {});
+    }, 1600);
+  }
+}
+
+async function reportPaste(key, status, failed = false) {
+  await chrome.storage.local.set({pasteStatus: status});
   try {
-    const response = await fetch('http://127.0.0.1:8765' + path, {
+    await chrome.notifications.create(key, {type: 'basic', iconUrl: 'notification.png',
+      title: failed ? 'KnowledgeTree AI · 导入未完成' : 'KnowledgeTree AI · 导入完成', message: status});
+  } catch {
+    // The status remains available in the popup if system notifications are disabled.
+  }
+  await chrome.storage.local.remove(key);
+}
+
+async function checkPasteJobs() {
+  if (polling) return;
+  polling = true;
+  try {
+    await protectedStorage;
+    const [token, jobs] = await pendingPastes();
+    for (const [key, jobId] of jobs) {
+      if (!validToken(token)) break;
+      try {
+        const {state, result} = await pasteRequest('/api/paste/status', {job_id: jobId}, token);
+        if (state === 'done') {
+          const status = result?.updated ? '已保存到知识树。' : result?.unchanged ?
+            '这条回答已处理过。' : '已处理，这条回答没有匹配启用的主题。';
+          await reportPaste(key, status);
+        } else if (state === 'failed') {
+          await reportPaste(key, '本地 AI 未完成归类，请确认服务可用后重新提交。', true);
+        }
+      } catch (error) {
+        if (error.status === 404) await reportPaste(key, '本地服务找不到这次任务，请重新提交。', true);
+        else if (error.status === 403) await chrome.storage.local.set({pasteStatus: '等待恢复配对，重新保存密钥后会继续检查。'});
+        else await chrome.storage.local.set({pasteStatus: '等待本地服务重新连接，稍后会继续检查。'});
+      }
+    }
+  } finally {
+    polling = false;
+    const [, remaining] = await pendingPastes();
+    if (remaining.length) await schedulePastePoll();
+  }
+}
+
+chrome.alarms.onAlarm.addListener(alarm => {
+  if (alarm.name === PASTE_ALARM) checkPasteJobs().catch(() => {});
+});
+chrome.runtime.onStartup.addListener(() => checkPasteJobs().catch(() => {}));
+chrome.notifications.onClicked.addListener(id => {
+  if (id.startsWith(PASTE_PREFIX)) chrome.tabs.create({url: 'http://127.0.0.1:8765/'});
+});
+
+async function sendCapture(data, token) {
+  try {
+    const response = await fetch('http://127.0.0.1:8765/api/capture', {
       method: 'POST',
       headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + token},
       body: JSON.stringify(data),
@@ -59,22 +155,18 @@ async function sendCapture(path, data, token, manual = false) {
       signal: AbortSignal.timeout(45_000),
     });
     if (!response.ok) {
-      const status = response.status === 403 ? '配对失败，请检查密钥。' : manual && response.status === 404 ?
-        '本地服务版本较旧，请更新并重启 KnowledgeTree AI。' :
+      const status = response.status === 403 ? '配对失败，请检查密钥。' :
         '本地服务未接受此次同步（HTTP ' + response.status + '）。';
       await chrome.storage.local.set({status});
       return {ok: false, status};
     }
     const stats = await response.json();
     if (stats.deferred) {
-      const status = manual ? '本地 AI 暂时无法完成归类。输入已保留，请稍后再次保存。' :
-        '有对话等待本地 AI 归类，将自动重试。';
+      const status = '有对话等待本地 AI 归类，将自动重试。';
       await chrome.storage.local.set({status});
       return {ok: false, deferred: true, status};
     }
-    const status = manual ? (stats.updated ? '已将这条回答保存到知识树。' :
-      stats.unchanged ? '这条回答已处理过。' : '这条回答没有匹配启用的主题。') :
-      '最近同步 ' + new Date().toLocaleTimeString() + ' · 新增或更新 ' + stats.updated +
+    const status = '最近同步 ' + new Date().toLocaleTimeString() + ' · 新增或更新 ' + stats.updated +
       ' · 已处理 ' + stats.unchanged + ' · 跳过 ' + stats.ignored;
     await chrome.storage.local.set({status});
     return {ok: true, stats, status};

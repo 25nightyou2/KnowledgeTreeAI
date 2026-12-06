@@ -16,12 +16,14 @@ from xml.etree.ElementTree import ParseError
 
 from engine import Matcher, connect, detail, hash_text, index, initialize, save_leaf, set_topic, topics, tree
 from imports import LIMIT, import_rows
+from paste_queue import PasteQueue, process_paste
 
 HOST = '127.0.0.1:8765'
 ORIGIN = 'http://' + HOST
 EXTENSION = re.compile(r'chrome-extension://[a-p]{32}')
-EXTENSION_ENDPOINTS = {'/api/capture', '/api/paste'}
+EXTENSION_ENDPOINTS = {'/api/capture', '/api/paste', '/api/paste/jobs', '/api/paste/status'}
 CHAT_ID = re.compile(r'[a-zA-Z0-9-]{8,120}')
+JOB_ID = re.compile(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}')
 UI = Path(__file__).with_name('ui')
 ASSETS = {'/': ('index.html', 'text/html'), '/ui.js': ('ui.js', 'text/javascript'),
           '/style.css': ('style.css', 'text/css')}
@@ -141,16 +143,25 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError('浏览器采集格式无效')
                     self.result(index(db, Matcher(topics(db)), 'chat:' + data['id'],
                                       data['turns'], self.server.model, getattr(self.server, 'daily_limit', 100)), cors=cors)
-                elif self.path == '/api/paste':
-                    data = json.loads(self.body(160_000))
-                    answer = data.get('answer') if isinstance(data, dict) else None
+                elif self.path in ('/api/paste', '/api/paste/jobs', '/api/paste/status'):
+                    data = json.loads(self.body(160_000 if self.path != '/api/paste/status' else 500))
+                    if not isinstance(data, dict):
+                        raise ValueError('粘贴请求格式无效')
+                    if self.path != '/api/paste':
+                        job_id = data.get('job_id')
+                        if not isinstance(job_id, str) or not JOB_ID.fullmatch(job_id):
+                            raise ValueError('任务编号无效')
+                        if self.path == '/api/paste/status':
+                            self.result(self.server.paste_queue.status(db, job_id), cors=cors)
+                            return
+                    answer = data.get('answer')
                     if not isinstance(answer, str) or not answer.strip() or len(answer) > 24_000:
                         raise ValueError('粘贴的回答格式无效')
-                    answer = answer.strip()
-                    result = index(db, Matcher(topics(db)), 'paste:' + hash_text(answer),
-                                   [{'id': 'answer', 'prompt': '', 'answer': answer}], self.server.model,
-                                   getattr(self.server, 'daily_limit', 100))
-                    self.result(result, cors=cors)
+                    if self.path == '/api/paste/jobs':
+                        self.result(self.server.paste_queue.enqueue(db, job_id, answer.strip()), 202, cors)
+                    else:
+                        result = process_paste(db, answer.strip(), self.server.model, getattr(self.server, 'daily_limit', 100))
+                        self.result(result, cors=cors)
                 elif self.path == '/api/import':
                     name = parse_qs(urlsplit(self.headers.get('X-Knowledge-File', '')).query).get('name', [''])[0]
                     raw = self.body(LIMIT)
@@ -209,12 +220,15 @@ def main():
         server.token = pairing_token(args.data_dir / 'pairing-token')
         server.model = args.ollama
         server.daily_limit = args.daily_model_calls
+        server.paste_queue = PasteQueue(database, server.model, server.daily_limit)
         print(f'知识树：{ORIGIN}', flush=True)
         print(f'浏览器扩展配对密钥：{server.token}', flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
             pass
+        finally:
+            server.paste_queue.close()
 
 
 if __name__ == '__main__':

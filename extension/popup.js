@@ -2,10 +2,11 @@
 const $ = id => document.getElementById(id);
 async function readSettings() {
   await chrome.storage.local.setAccessLevel({accessLevel: 'TRUSTED_CONTEXTS'});
-  const {enabled, token, status} = await chrome.storage.local.get(['enabled', 'token', 'status']);
+  const {enabled, token, status, pasteStatus} = await chrome.storage.local.get(['enabled', 'token', 'status', 'pasteStatus']);
   $('enabled').checked = Boolean(enabled);
   $('token').placeholder = token ? '已保存，留空则沿用' : '粘贴终端显示的密钥';
   $('status').textContent = status || '请先保存配对设置。';
+  $('paste-status').textContent = pasteStatus || '';
 }
 $('pair').addEventListener('submit', async event => {
   event.preventDefault();
@@ -23,6 +24,7 @@ $('pair').addEventListener('submit', async event => {
 });
 chrome.storage.onChanged.addListener(changes => {
   if (changes.status) $('status').textContent = changes.status.newValue || '';
+  if (changes.pasteStatus) $('paste-status').textContent = changes.pasteStatus.newValue || '';
 });
 readSettings();
 
@@ -66,13 +68,13 @@ $('paste-form').addEventListener('submit', async event => {
   event.preventDefault();
   const button = $('save-answer');
   button.disabled = true;
-  $('status').textContent = '正在把粘贴的回答交给本地服务…';
+  $('paste-status').textContent = '正在提交到本地服务…';
   try {
     const outcome = await chrome.runtime.sendMessage({type: 'save-pasted-answer', answer: $('answer').value});
-    $('status').textContent = outcome?.status || '扩展后台未返回保存结果。';
+    $('paste-status').textContent = outcome?.status || '扩展后台未返回提交结果。';
     if (outcome?.ok) $('answer').value = '';
   } catch (error) {
-    $('status').textContent = '扩展后台未响应：' + error.message;
+    $('paste-status').textContent = '扩展后台未响应：' + error.message;
   } finally {
     button.disabled = false;
   }

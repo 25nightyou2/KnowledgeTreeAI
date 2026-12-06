@@ -3,6 +3,7 @@ import io
 import json
 import tempfile
 import threading
+import time
 import unittest
 import zipfile
 from pathlib import Path
@@ -11,6 +12,7 @@ from unittest.mock import patch
 from app import HOST, ORIGIN, Handler, ThreadingHTTPServer
 from engine import Matcher, connect, detail, index, initialize, save_leaf, semantic_record, set_topic, topics, tree
 from imports import import_rows
+from paste_queue import PasteQueue, process_paste
 from semantic import ModelUnavailable
 
 
@@ -221,6 +223,48 @@ class EndpointTests(unittest.TestCase):
         note = json.loads(body)['notes'][0]
         self.assertEqual(note['excerpt'], answer)
         self.assertTrue(note['source'].startswith('paste:'))
+
+    def test_paste_job_returns_before_processing_and_stores_result(self):
+        hold = threading.Event()
+        started = threading.Event()
+        job_id = '1a234567-1234-4321-9355-123456789abc'
+        auth = {'Origin': self.extension, 'Authorization': 'Bearer ' + self.server.token}
+        answer = 'Angular OnPush checks a component when its input reference changes.'
+        payload = json.dumps({'job_id': job_id, 'answer': answer})
+        status_body = json.dumps({'job_id': job_id})
+
+        def slow_paste(*args):
+            started.set()
+            if not hold.wait(timeout=4):
+                raise TimeoutError()
+            return process_paste(*args)
+
+        with patch('paste_queue.process_paste', side_effect=slow_paste) as classify:
+            self.server.paste_queue = PasteQueue(self.server.database, None, 100)
+            try:
+                self.assertEqual(self.request('POST', '/api/paste/jobs', payload, Origin=ORIGIN)[0], 403)
+                self.assertEqual(self.request('POST', '/api/paste/jobs', payload, **auth)[0], 202)
+                self.assertTrue(started.wait(timeout=2))
+                result = self.request('POST', '/api/paste/status', status_body, **auth)
+                self.assertEqual(json.loads(result[2])['state'], 'running')
+                self.assertEqual(self.request('POST', '/api/paste/jobs', payload, **auth)[0], 202)
+                hold.set()
+                for _ in range(100):
+                    result = json.loads(self.request('POST', '/api/paste/status', status_body, **auth)[2])
+                    if result['state'] == 'done':
+                        break
+                    time.sleep(.02)
+                self.assertEqual(result['state'], 'done')
+                self.assertEqual(result['result']['updated'], 1)
+                classify.assert_called_once()
+                db = connect(self.server.database)
+                try:
+                    self.assertIsNone(db.execute('SELECT answer FROM paste_jobs WHERE id=?', (job_id,)).fetchone()[0])
+                finally:
+                    db.close()
+            finally:
+                hold.set()
+                self.server.paste_queue.close()
 
 
 if __name__ == '__main__':
