@@ -26,24 +26,37 @@ chrome.storage.onChanged.addListener(changes => {
 });
 readSettings();
 
-async function sendToActiveChat(button, message) {
+async function sendToActiveChat(button) {
   button.disabled = true;
   $('status').textContent = '正在检查当前对话…';
   try {
     const [tab] = await chrome.tabs.query({active: true, currentWindow: true});
-    const outcome = tab?.id === undefined ? null : await chrome.tabs.sendMessage(tab.id, message);
+    const outcome = tab?.id === undefined ? null :
+      await chrome.tabs.sendMessage(tab.id, {type: 'sync-current-chat'}, {frameId: 0});
     $('status').textContent = outcome?.status || '请在 Chrome 打开一条 ChatGPT 对话。';
     return outcome;
-  } catch {
-    $('status').textContent = '当前页面未连接扩展。请刷新 ChatGPT 对话后重试。';
+  } catch (error) {
+    $('status').textContent = /receiving end does not exist/i.test(error.message) ?
+      'Chrome 未在这条对话加载扩展脚本。请刷新这个 ChatGPT 标签页后重试。' :
+      '同步中断，Chrome 返回：' + error.message;
   } finally {
     button.disabled = false;
   }
 }
 
-$('sync').addEventListener('click', () => sendToActiveChat($('sync'), {type: 'sync-current-chat'}));
+$('sync').addEventListener('click', () => sendToActiveChat($('sync')));
 $('paste-form').addEventListener('submit', async event => {
   event.preventDefault();
-  const outcome = await sendToActiveChat($('save-answer'), {type: 'save-pasted-answer', answer: $('answer').value});
-  if (outcome?.ok) $('answer').value = '';
+  const button = $('save-answer');
+  button.disabled = true;
+  $('status').textContent = '正在把粘贴的回答交给本地服务…';
+  try {
+    const outcome = await chrome.runtime.sendMessage({type: 'save-pasted-answer', answer: $('answer').value});
+    $('status').textContent = outcome?.status || '扩展后台未返回保存结果。';
+    if (outcome?.ok) $('answer').value = '';
+  } catch (error) {
+    $('status').textContent = '扩展后台未响应：' + error.message;
+  } finally {
+    button.disabled = false;
+  }
 });

@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "KnowledgeTree AI",
   "description": "将当前 ChatGPT 网页中的技术对话交给配对的本地知识树。",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "permissions": ["storage"],
   "host_permissions": ["http://127.0.0.1/*"],
   "background": {"service_worker": "worker.js"},

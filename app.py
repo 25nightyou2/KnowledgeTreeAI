@@ -20,6 +20,7 @@ from imports import LIMIT, import_rows
 HOST = '127.0.0.1:8765'
 ORIGIN = 'http://' + HOST
 EXTENSION = re.compile(r'chrome-extension://[a-p]{32}')
+EXTENSION_ENDPOINTS = {'/api/capture', '/api/paste'}
 CHAT_ID = re.compile(r'[a-zA-Z0-9-]{8,120}')
 UI = Path(__file__).with_name('ui')
 ASSETS = {'/': ('index.html', 'text/html'), '/ui.js': ('ui.js', 'text/javascript'),
@@ -67,7 +68,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.host_ok():
             return
         origin = self.headers.get('Origin', '')
-        if self.path == '/api/capture' and EXTENSION.fullmatch(origin):
+        if self.path in EXTENSION_ENDPOINTS and EXTENSION.fullmatch(origin):
             self.send(204, cors=origin)
         else:
             self.result({'error': '来源不受信任'}, 403)
@@ -114,10 +115,10 @@ class Handler(BaseHTTPRequestHandler):
         if not self.host_ok():
             return
         origin = self.headers.get('Origin', '')
-        capture = self.path == '/api/capture'
-        cors = origin if capture and EXTENSION.fullmatch(origin) else None
+        extension_request = self.path in EXTENSION_ENDPOINTS
+        cors = origin if extension_request and EXTENSION.fullmatch(origin) else None
         token = self.headers.get('Authorization', '')
-        authorized = (cors and hmac.compare_digest(token.encode(), ('Bearer ' + self.server.token).encode())) if capture else origin == ORIGIN
+        authorized = (cors and hmac.compare_digest(token.encode(), ('Bearer ' + self.server.token).encode())) if extension_request else origin == ORIGIN
         if not authorized:
             self.result({'error': '来源或配对密钥无效'}, 403, cors)
             return
@@ -132,7 +133,7 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError('请求格式无效')
                     save_leaf(db, data.get('path'), data.get('action'), data.get('text'), data.get('fingerprint'))
                     self.result({'ok': True})
-                elif capture:
+                elif self.path == '/api/capture':
                     data = json.loads(self.body(900_000))
                     if (not isinstance(data, dict) or not isinstance(data.get('id'), str)
                             or not CHAT_ID.fullmatch(data['id']) or not isinstance(data.get('turns'), list)
@@ -140,6 +141,16 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError('浏览器采集格式无效')
                     self.result(index(db, Matcher(topics(db)), 'chat:' + data['id'],
                                       data['turns'], self.server.model, getattr(self.server, 'daily_limit', 100)), cors=cors)
+                elif self.path == '/api/paste':
+                    data = json.loads(self.body(160_000))
+                    answer = data.get('answer') if isinstance(data, dict) else None
+                    if not isinstance(answer, str) or not answer.strip() or len(answer) > 24_000:
+                        raise ValueError('粘贴的回答格式无效')
+                    answer = answer.strip()
+                    result = index(db, Matcher(topics(db)), 'paste:' + hash_text(answer),
+                                   [{'id': 'answer', 'prompt': '', 'answer': answer}], self.server.model,
+                                   getattr(self.server, 'daily_limit', 100))
+                    self.result(result, cors=cors)
                 elif self.path == '/api/import':
                     name = parse_qs(urlsplit(self.headers.get('X-Knowledge-File', '')).query).get('name', [''])[0]
                     raw = self.body(LIMIT)

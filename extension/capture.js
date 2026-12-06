@@ -167,27 +167,9 @@
     })) schedule();
   });
 
-  async function savePastedAnswer(answer) {
-    const id = conversationId();
-    if (!id) return {status: '请先打开回答所在的 ChatGPT 对话。'};
-    if (typeof answer !== 'string' || !answer.trim() || answer.length > 24_000) {
-      return {status: '请粘贴 1–24000 字符的回答。'};
-    }
-    const result = await chrome.runtime.sendMessage({type: 'capture', id,
-      turns: [{id: '', prompt: '', answer: answer.trim()}]});
-    if (!result?.ok) return {status: result?.status || '请确认配对密钥已保存并开启自动整理。'};
-    const {updated, unchanged} = result.stats;
-    const status = updated ? '已将这条回答保存到知识树。' : unchanged ? '这条回答已处理过。' : '这条回答没有匹配启用的主题。';
-    return {ok: true, status};
-  }
-
   chrome.runtime.onMessage.addListener((message, sender, reply) => {
-    if (sender.id !== chrome.runtime.id) return;
-    let task;
-    if (message?.type === 'sync-current-chat') task = scan(true);
-    else if (message?.type === 'save-pasted-answer') task = savePastedAnswer(message.answer);
-    else return;
-    task.then(reply, () => reply({status: '同步中断，请刷新当前对话。'}));
+    if (sender.id !== chrome.runtime.id || message?.type !== 'sync-current-chat') return;
+    scan(true).then(reply, () => reply({status: '同步中断，请刷新当前对话。'}));
     return true;
   });
 

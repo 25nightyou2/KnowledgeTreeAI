@@ -196,6 +196,23 @@ class EndpointTests(unittest.TestCase):
         self.assertEqual(self.request('POST', '/api/leaf', json.dumps({'path': path, 'action': 'delete'}), Origin=ORIGIN)[0], 200)
         self.assertEqual(self.request('POST', '/api/leaf', payload, Origin=ORIGIN)[0], 404)
 
+    def test_paste_uses_extension_pairing_without_a_chat_page(self):
+        answer = 'Angular OnPush can check a component after an input change.'
+        payload = json.dumps({'answer': answer})
+        auth = {'Origin': self.extension, 'Authorization': 'Bearer ' + self.server.token}
+        self.assertEqual(self.request('OPTIONS', '/api/paste', Origin=self.extension)[0], 204)
+        self.assertEqual(self.request('POST', '/api/paste', payload, Origin=self.extension)[0], 403)
+        self.assertEqual(self.request('POST', '/api/paste', payload, Origin=ORIGIN)[0], 403)
+        self.assertEqual(self.request('POST', '/api/paste', '{"answer":" "}', **auth)[0], 400)
+        first = self.request('POST', '/api/paste', payload, **auth)
+        self.assertEqual(first[0], 200)
+        self.assertEqual(json.loads(first[2])['updated'], 1)
+        self.assertEqual(json.loads(self.request('POST', '/api/paste', payload, **auth)[2])['unchanged'], 1)
+        body = self.request('GET', '/api/detail?path=Frontend%2FAngular%2FChange%20Detection')[2]
+        note = json.loads(body)['notes'][0]
+        self.assertEqual(note['excerpt'], answer)
+        self.assertTrue(note['source'].startswith('paste:'))
+
 
 if __name__ == '__main__':
     unittest.main()
