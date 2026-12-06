@@ -12,6 +12,8 @@ from contextlib import closing
 from topics import ROOTS, RULES
 
 TURN_LIMIT = 24_000
+MODEL_PARAGRAPHS = 8
+MODEL_PARAGRAPH_CHARS = 360
 SENSITIVE = re.compile(
     r'(?i)\b(?:password|api[ _-]?key|secret[ _-]?key|access[ _-]?token|authorization:\s*bearer|'
     r'ssn|social security number|salary|medical record|asylum|immigration|h-?1b|ead|'
@@ -191,7 +193,9 @@ def write_notes(db, matcher, source, entry, notes, *, cache_empty=False):
         # A changed allowlist invalidates this batch while the model is working.
         if topics(db) != matcher.config:
             return 'deferred'
-        db.executemany('DELETE FROM notes WHERE source=? AND turn=? AND root=?',
+        db.executemany('''DELETE FROM notes WHERE source=? AND turn=? AND root=? AND NOT EXISTS (
+            SELECT 1 FROM note_preferences WHERE note_preferences.path=notes.path
+            AND fingerprint=note_fingerprint(notes.excerpt) AND edited_text IS NOT NULL)''',
                        [(source, turn, root) for root in matcher.enabled])
         allowed = [(path, excerpt, summary) for path, excerpt, summary in notes if not db.execute('''
             SELECT 1 FROM leaf_preferences WHERE path=? AND deleted=1
@@ -214,11 +218,13 @@ def semantic_record(record, prompt, answer, previous_prompt):
     for paragraph in PARAGRAPHS.split(answer):
         paragraph = paragraph.strip()
         if len(paragraph) >= 4 and not SENSITIVE.search(paragraph):
-            paragraphs.append(paragraph[:550])
-        if len(paragraphs) == 4:
-            break
+            paragraphs.extend(paragraph[start:start + MODEL_PARAGRAPH_CHARS]
+                              for start in range(0, len(paragraph), MODEL_PARAGRAPH_CHARS))
     if not paragraphs:
         return None
+    if len(paragraphs) > MODEL_PARAGRAPHS:
+        last = len(paragraphs) - 1
+        paragraphs = [paragraphs[i * last // (MODEL_PARAGRAPHS - 1)] for i in range(MODEL_PARAGRAPHS)]
     return {'record': record, 'question': prompt[:500], 'previous_question': context[:350],
             'paragraphs': paragraphs}
 
@@ -248,7 +254,7 @@ def index(db, matcher, source, turns, model=None, daily_limit=100):
             previous_prompt = prompt
             digest = hash_text(json.dumps([prompt, answer], ensure_ascii=False))
             turn = message_id[:128] or digest
-            signature = hash_text(digest + matcher.signature + (f'semantic-v1:{model}:{context[:350]}' if model else ''))
+            signature = hash_text(digest + matcher.signature + (f'semantic-v2:{model}:{context[:350]}' if model else ''))
             found = db.execute('SELECT digest FROM processed WHERE source=? AND turn=?', (source, turn)).fetchone()
             if found and found[0] == signature:
                 stats['unchanged'] += 1

@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from app import HOST, ORIGIN, Handler, ThreadingHTTPServer
-from engine import Matcher, connect, detail, index, initialize, save_leaf, set_topic, topics, tree
+from engine import Matcher, connect, detail, index, initialize, save_leaf, semantic_record, set_topic, topics, tree
 from imports import import_rows
 from semantic import ModelUnavailable
 
@@ -94,7 +94,7 @@ class KnowledgeTreeTests(unittest.TestCase):
                 {'record': 0, 'nodes': []},
                 {'record': 1, 'nodes': [{
                     'path': paths.index('Azure/Integration'), 'paragraph': 0,
-                    'summary': '生产者将消息交给代理，消费者空闲后异步处理。',
+                    'points': ['生产者将消息交给代理。', '消费者空闲后异步处理。'],
                 }]},
                 {'record': 2, 'nodes': []},
             ]
@@ -107,12 +107,21 @@ class KnowledgeTreeTests(unittest.TestCase):
         note = detail(self.db, 'Azure/Integration', 0)[0]
         self.assertEqual(note['excerpt'], turns[1]['answer'])
         self.assertIn('异步处理', note['summary'])
+        self.assertEqual(len(note['summary'].splitlines()), 2)
+
+    def test_long_answers_keep_later_sections_for_summary(self):
+        sections = [f'Section {i}: Angular change detection explanation and example.' for i in range(20)]
+        data = semantic_record(0, 'Explain Angular OnPush', '\n\n'.join(sections), '')
+        self.assertEqual(len(data['paragraphs']), 8)
+        self.assertIn(sections[0], data['paragraphs'])
+        self.assertIn(sections[-1], data['paragraphs'])
+        self.assertTrue(any(part in data['paragraphs'] for part in sections[8:12]))
 
     def test_semantic_invalid_path_is_deferred_without_keyword_fallback(self):
         matcher = Matcher(topics(self.db))
         turns = [{'id': 'r1', 'prompt': 'Azure Functions', 'answer': 'Azure Functions run on demand.'}]
         with patch('engine.request_decisions', return_value=[
-            {'record': 0, 'nodes': [{'path': 9999, 'paragraph': 0, 'summary': 'invalid path'}]}
+            {'record': 0, 'nodes': [{'path': 9999, 'paragraph': 0, 'points': ['invalid path']}]}
         ]):
             self.assertEqual(index(self.db, matcher, 'chat:example', turns, 'local-model')['deferred'], 1)
         self.assertFalse(self.paths())

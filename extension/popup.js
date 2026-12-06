@@ -31,8 +31,13 @@ async function sendToActiveChat(button) {
   $('status').textContent = '正在检查当前对话…';
   try {
     const [tab] = await chrome.tabs.query({active: true, currentWindow: true});
-    const outcome = tab?.id === undefined ? null :
-      await chrome.tabs.sendMessage(tab.id, {type: 'sync-current-chat'}, {frameId: 0});
+    const page = tab?.url ? new URL(tab.url) : null;
+    if (tab?.id === undefined || page?.origin !== 'https://chatgpt.com' ||
+        !/(?:^|\/)c\/[A-Za-z0-9-]{8,120}\/?$/.test(page.pathname)) {
+      $('status').textContent = '请在当前标签页打开一条已保存的 ChatGPT 对话。';
+      return;
+    }
+    const outcome = await requestTabSync(tab.id);
     $('status').textContent = outcome?.status || '请在 Chrome 打开一条 ChatGPT 对话。';
     return outcome;
   } catch (error) {
@@ -41,6 +46,18 @@ async function sendToActiveChat(button) {
       '同步中断，Chrome 返回：' + error.message;
   } finally {
     button.disabled = false;
+  }
+}
+
+async function requestTabSync(tabId) {
+  const message = {type: 'sync-current-chat'};
+  const target = {frameId: 0};
+  try {
+    return await chrome.tabs.sendMessage(tabId, message, target);
+  } catch (error) {
+    if (!/receiving end does not exist/i.test(error.message)) throw error;
+    await chrome.scripting.executeScript({target: {tabId}, files: ['capture.js']});
+    return chrome.tabs.sendMessage(tabId, message, target);
   }
 }
 

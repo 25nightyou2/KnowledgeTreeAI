@@ -1,5 +1,6 @@
 'use strict';
 (() => {
+  if (globalThis.knowledgeTreeListener && chrome.runtime.onMessage.hasListener(globalThis.knowledgeTreeListener)) return;
   const turnSelector = '[data-message-author-role="user"],[data-message-author-role="assistant"]';
   const containerSelector = '[data-turn="user"],[data-turn="assistant"],[data-testid^="conversation-turn-"]';
   const messageSelector = turnSelector + ',' + containerSelector;
@@ -167,11 +168,13 @@
     })) schedule();
   });
 
-  chrome.runtime.onMessage.addListener((message, sender, reply) => {
+  const listener = (message, sender, reply) => {
     if (sender.id !== chrome.runtime.id || message?.type !== 'sync-current-chat') return;
     scan(true).then(reply, () => reply({status: '同步中断，请刷新当前对话。'}));
     return true;
-  });
+  };
+  chrome.runtime.onMessage.addListener(listener);
+  globalThis.knowledgeTreeListener = listener;
 
   let pathname = location.pathname;
   // The lightweight check also recovers after SPA route changes or a local server restart.
