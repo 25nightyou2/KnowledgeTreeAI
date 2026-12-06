@@ -1,0 +1,149 @@
+[
+  {
+    "id": "example-chat-1",
+    "current_node": "a",
+    "mapping": {
+      "r": {
+        "parent": null
+      },
+      "q": {
+        "parent": "r",
+        "message": {
+          "author": {
+            "role": "user"
+          },
+          "content": {
+            "parts": [
+              "Explain Angular OnPush"
+            ]
+          }
+        }
+      },
+      "a": {
+        "parent": "q",
+        "message": {
+          "author": {
+            "role": "assistant"
+          },
+          "content": {
+            "parts": [
+              "Angular OnPush uses change detection."
+            ]
+          },
+          "id": "example-reply-1"
+        }
+      },
+      "b": {
+        "parent": "q",
+        "message": {
+          "author": {
+            "role": "assistant"
+          },
+          "content": {
+            "parts": [
+              "Ignored alternative response about Azure Functions."
+            ]
+          }
+        }
+      }
+    }
+  },
+  {
+    "id": "example-chat-2",
+    "current_node": "a",
+    "mapping": {
+      "r": {
+        "parent": null
+      },
+      "q": {
+        "parent": "r",
+        "message": {
+          "author": {
+            "role": "user"
+          },
+          "content": {
+            "parts": [
+              "Azure Functions 是什么？"
+            ]
+          }
+        }
+      },
+      "a": {
+        "parent": "q",
+        "message": {
+          "author": {
+            "role": "assistant"
+          },
+          "content": {
+            "parts": [
+              "Azure Functions are a serverless compute service."
+            ]
+          },
+          "id": "example-reply-2"
+        }
+      },
+      "b": {
+        "parent": "q",
+        "message": {
+          "author": {
+            "role": "assistant"
+          },
+          "content": {
+            "parts": [
+              "Ignored alternative response about Azure Functions."
+            ]
+          }
+        }
+      }
+    }
+  },
+  {
+    "id": "example-chat-3",
+    "current_node": "a",
+    "mapping": {
+      "r": {
+        "parent": null
+      },
+      "q": {
+        "parent": "r",
+        "message": {
+          "author": {
+            "role": "user"
+          },
+          "content": {
+            "parts": [
+              "What is an RxJS BehaviorSubject?"
+            ]
+          }
+        }
+      },
+      "a": {
+        "parent": "q",
+        "message": {
+          "author": {
+            "role": "assistant"
+          },
+          "content": {
+            "parts": [
+              "BehaviorSubject is an Observable that stores a current value."
+            ]
+          },
+          "id": "example-reply-3"
+        }
+      },
+      "b": {
+        "parent": "q",
+        "message": {
+          "author": {
+            "role": "assistant"
+          },
+          "content": {
+            "parts": [
+              "Ignored alternative response about Azure Functions."
+            ]
+          }
+        }
+      }
+    }
+  }
+]

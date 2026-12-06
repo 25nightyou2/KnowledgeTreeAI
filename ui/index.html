@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KnowledgeTree AI</title>
+<link rel="stylesheet" href="/style.css">
+<script defer src="/ui.js"></script>
+</head>
+<body>
+<div class="shell">
+  <aside>
+    <a class="brand" href="/"><span class="mark" aria-hidden="true">✳</span>KnowledgeTree <span>AI</span></a>
+    <label class="search-label" for="search">搜索知识节点</label>
+    <input id="search" placeholder="例如 Angular、Azure、SQL">
+    <nav id="tree" aria-label="知识树"></nav>
+  </aside>
+  <main>
+    <header><p id="mode">本地知识库</p><div class="actions">
+      <button id="settings" type="button">管理主题</button>
+      <button id="upload" type="button" class="primary">导入对话</button>
+      <input type="file" id="file" accept=".zip,.json,.docx,.md,.txt" hidden>
+    </div></header>
+    <section class="workspace">
+      <div id="status" role="status"></div>
+      <article id="detail"><h1>你的技术知识树</h1><p>导入 ChatGPT 对话，或配对浏览器扩展来持续收集技术知识。</p></article>
+    </section>
+  </main>
+</div>
+<dialog id="topic-dialog">
+  <form method="dialog"><button class="close" aria-label="关闭" value="close">×</button></form>
+  <h2>管理记录主题</h2>
+  <p>停用后暂停记录并隐藏已有笔记。用逗号分隔自定义关键词。</p>
+  <div id="topic-list"></div>
+  <form id="add-topic">
+    <label for="new-topic">新主题</label><input id="new-topic" required maxlength="50" placeholder="例如 Kubernetes">
+    <label for="new-keywords">关键词</label><input id="new-keywords" required placeholder="kubernetes, kubectl">
+    <button class="primary">添加主题</button>
+  </form>
+  <p id="topic-status" role="status"></p>
+</dialog>
+</body>
+</html>

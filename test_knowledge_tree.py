@@ -1,0 +1,175 @@
+import http.client
+import io
+import json
+import tempfile
+import threading
+import unittest
+import zipfile
+from pathlib import Path
+from unittest.mock import patch
+
+from app import HOST, ORIGIN, Handler, ThreadingHTTPServer
+from engine import Matcher, connect, detail, index, initialize, set_topic, topics, tree
+from imports import import_rows
+from semantic import ModelUnavailable
+
+
+class KnowledgeTreeTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = Path(self.tmp.name) / 'test.sqlite'
+        initialize(self.path)
+        self.db = connect(self.path)
+        self.addCleanup(self.db.close)
+
+    def index(self, *turns, source='chat:test-chat-id'):
+        return index(self.db, Matcher(topics(self.db)), source, turns)
+
+    def paths(self):
+        return [item['path'] for item in tree(self.db)]
+
+    def test_new_edit_duplicate_and_distinct_sources(self):
+        turn = {'id': 'm1', 'prompt': 'Explain Angular OnPush', 'answer': 'Angular OnPush limits which views change detection checks.'}
+        self.assertEqual(self.index(turn)['updated'], 1)
+        self.assertEqual(self.index(turn)['unchanged'], 1)
+        self.index(turn, source='chat:second-id')
+        path = 'Frontend/Angular/Change Detection'
+        self.assertEqual(detail(self.db, path, 0)[0]['sources'], 2)
+        self.index({**turn, 'answer': 'Angular OnPush views are checked when a bound input changes.'})
+        self.assertEqual(len(detail(self.db, path, 0)), 2)
+
+    def test_allowlist_disabled_custom_aws_and_privacy(self):
+        self.index({'prompt': 'what should I order for dinner', 'answer': 'Angular is also what this food ordering site uses.'})
+        self.index({'prompt': 'Angular API key is <secret>', 'answer': 'Angular OnPush explanation is filtered.'})
+        self.assertFalse(self.paths())
+        self.index({'prompt': 'AWS Lambda serverless', 'answer': 'AWS Lambda is a serverless compute service.'})
+        self.assertIn('AWS/Compute/Services', self.paths())
+        self.assertFalse(any(path.startswith('Azure/') for path in self.paths()))
+        set_topic(self.db, {'name': 'AWS', 'enabled': False, 'keywords': []})
+        self.assertFalse(self.paths())
+        set_topic(self.db, {'name': 'Kubernetes', 'enabled': True, 'keywords': ['kubectl']})
+        self.index({'prompt': 'what is kubectl', 'answer': 'The kubectl command talks to the Kubernetes API.'})
+        self.assertIn('Kubernetes/自定义/知识摘录', self.paths())
+
+    def test_sources_active_branch_zip_and_docx(self):
+        user = {'author': {'role': 'user'}, 'id': 'p', 'content': {'parts': ['Azure Functions']}}
+        assistant = {'author': {'role': 'assistant'}, 'id': 'a', 'content': {'parts': ['Azure Functions run on demand.']}}
+        alt = {**assistant, 'id': 'b', 'content': {'parts': ['AWS Lambda is a different reply.']}}
+        row = {'conversation_id': 'test-chat-id', 'current_node': 'a', 'mapping': {
+            'p': {'message': user}, 'a': {'parent': 'p', 'message': assistant}, 'b': {'parent': 'p', 'message': alt}}}
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, 'w') as archive:
+            archive.writestr('nested/conversations-001.json', json.dumps([row]))
+            archive.writestr('../unrelated.txt', 'Ignored')
+        source, turns = next(import_rows('data.zip', buffer.getvalue()))
+        self.assertEqual(source, 'chat:test-chat-id')
+        self.assertEqual(turns, [{'id': 'a', 'prompt': 'Azure Functions', 'answer': 'Azure Functions run on demand.'}])
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, 'w') as archive:
+            archive.writestr('word/document.xml', '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Angular OnPush updates a view.</w:t></w:r></w:p></w:body></w:document>')
+        _, turns = next(import_rows('chat.docx', buffer.getvalue()))
+        self.assertIn('Angular OnPush', turns[0]['answer'])
+
+    def test_markdown_speaker_filter(self):
+        data = b'## User\nDinner plans\n\n## ChatGPT\nAngular runs the restaurant website.'
+        _, turns = next(import_rows('chat.md', data))
+        self.assertEqual(self.index(*turns)['ignored'], 1)
+
+
+    def test_semantic_context_without_keywords_and_cached_skip(self):
+        matcher = Matcher(topics(self.db))
+        turns = [
+            {'id': 'q1', 'prompt': 'We are studying Microsoft’s managed broker. How does one queue work?',
+             'answer': 'A producer can leave work for a separate consumer.'},
+            {'id': 'q2', 'prompt': 'Can it wait until a worker is free?',
+             'answer': 'Yes, the sender leaves the work with the broker. A worker takes it later.'},
+            {'id': 'q3', 'prompt': 'Dinner plans', 'answer': 'I would make pasta.'},
+        ]
+        self.assertFalse(matcher.extract(turns[1]['prompt'], turns[1]['answer']))
+
+        def mock_model(model, paths, hints, records):
+            self.assertEqual(records[1]['previous_question'], turns[0]['prompt'])
+            return [
+                {'record': 0, 'nodes': []},
+                {'record': 1, 'nodes': [{
+                    'path': paths.index('Azure/Integration'), 'paragraph': 0,
+                    'summary': '生产者将消息交给代理，消费者空闲后异步处理。',
+                }]},
+                {'record': 2, 'nodes': []},
+            ]
+
+        with patch('engine.request_decisions', side_effect=mock_model) as call:
+            status = index(self.db, matcher, 'chat:example', turns, 'local-model')
+            self.assertEqual((status['updated'], status['ignored']), (1, 2))
+            self.assertEqual(index(self.db, matcher, 'chat:example', turns, 'local-model')['unchanged'], 3)
+            call.assert_called_once()
+        note = detail(self.db, 'Azure/Integration', 0)[0]
+        self.assertEqual(note['excerpt'], turns[1]['answer'])
+        self.assertIn('异步处理', note['summary'])
+
+    def test_semantic_invalid_path_is_deferred_without_keyword_fallback(self):
+        matcher = Matcher(topics(self.db))
+        turns = [{'id': 'r1', 'prompt': 'Azure Functions', 'answer': 'Azure Functions run on demand.'}]
+        with patch('engine.request_decisions', return_value=[
+            {'record': 0, 'nodes': [{'path': 9999, 'paragraph': 0, 'summary': 'invalid path'}]}
+        ]):
+            self.assertEqual(index(self.db, matcher, 'chat:example', turns, 'local-model')['deferred'], 1)
+        self.assertFalse(self.paths())
+        with patch('engine.request_decisions', side_effect=ModelUnavailable):
+            self.assertEqual(index(self.db, matcher, 'chat:example', turns, 'local-model')['deferred'], 1)
+        with patch('engine.request_decisions', return_value=[{'record': 0, 'nodes': []}]) as call:
+            self.assertEqual(index(self.db, matcher, 'chat:example', turns, 'local-model')['ignored'], 1)
+            call.assert_called_once()
+
+
+class EndpointTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        self.server.database = Path(self.directory.name) / 'http.sqlite'
+        self.server.token = 'T' * 43
+        self.server.model = None
+        initialize(self.server.database)
+        thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.extension = 'chrome-extension://' + 'a' * 32
+
+    def request(self, method, endpoint, data=None, **headers):
+        conn = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=4)
+        try:
+            conn.request(method, endpoint, data, {'Host': HOST, **headers})
+            response = conn.getresponse()
+            payload = response.read()
+            return response.status, dict(response.getheaders()), payload
+        finally:
+            conn.close()
+
+    def test_capture_pairing_and_import(self):
+        data = json.dumps({'id': 'synthetic-chat-id', 'turns': [
+            {'id': 'message-1', 'prompt': 'Explain Angular OnPush',
+             'answer': 'Angular OnPush limits change detection checks.'},
+        ]})
+        self.assertEqual(self.request('GET', '/api/tree', Host='untrusted.test')[0], 403)
+        self.assertEqual(self.request('POST', '/api/topic', '{}', Origin='https://untrusted.test')[0], 403)
+        self.assertEqual(self.request('OPTIONS', '/api/capture', Origin=self.extension)[0], 204)
+        self.assertEqual(self.request('POST', '/api/capture', data, Origin=self.extension)[0], 403)
+        auth = {'Origin': self.extension, 'Authorization': 'Bearer ' + self.server.token}
+        result = self.request('POST', '/api/capture', data, **auth)
+        self.assertEqual(result[0], 200)
+        self.assertEqual(result[1]['Access-Control-Allow-Origin'], self.extension)
+        self.assertEqual(json.loads(result[2])['updated'], 1)
+        self.assertEqual(json.loads(self.request('POST', '/api/capture', data, **auth)[2])['unchanged'], 1)
+        result = self.request('POST', '/api/import', b'AWS Lambda runs functions on demand.',
+                              Origin=ORIGIN, **{'X-Knowledge-File': '?name=note.md'})
+        self.assertEqual(json.loads(result[2])['updated'], 1)
+        paths = [row['path'] for row in json.loads(self.request('GET', '/api/tree')[2])['nodes']]
+        self.assertIn('Frontend/Angular/Change Detection', paths)
+        self.assertIn('AWS/Compute/Services', paths)
+
+
+if __name__ == '__main__':
+    unittest.main()

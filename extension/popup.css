@@ -1,0 +1,7 @@
+body{width:285px;margin:0;padding:1rem;background:#f6f5ef;color:#202a24;font:14px/1.6 system-ui,sans-serif}
+h1{font-size:1.15rem;margin:0 0 .7rem}
+label{display:block}
+input[type=password]{display:block;width:100%;box-sizing:border-box;margin:.3rem 0 .7rem;padding:.4rem}
+.toggle{margin-bottom:.6rem}
+button{padding:.4rem .7rem;border:1px solid #23533d;border-radius:.45rem;background:#23533d;color:white;cursor:pointer}
+a{color:#23533d}
